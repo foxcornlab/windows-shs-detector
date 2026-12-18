@@ -69,6 +69,6 @@ yara -r rules/yara/shs_handler_proxy.yar /mnt/win11/Windows/System32/
 
 ## `Related research & credits`
 
-- **Full architecture write-up & lab PoC:** [`foxcornlab/windows-shs-research`](https://github.com/foxcornlab/windows-shs-research)
+- **Full architecture write-up & lab PoC:** [`foxcornlab/modified-dll-finder`](https://github.com/foxcornlab/modified-dll-finder)
 - **Original technique:** [0x12 Dark Development (S12)](https://blog.0x12darkdev.net/posts/fake-windows-update-injector) — [`FakeWindowsUpdateInjector`](https://github.com/S12cybersecurity/FakeWindowsUpdateInjector)
 - **Author & detections:** Vineeth Kumar ([XEEA](https://xeea.net) · [foxcornlab](https://github.com/foxcornlab))

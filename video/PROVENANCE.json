@@ -18,7 +18,7 @@
     "decode_errors": 0,
     "sha256": "87bdbbd456eabdf8d730750949a3f8e715018e3afd7b227a12d53cf3b883949e"
   },
-  "source_repository": "https://github.com/foxcornlab/windows-shs-research",
+  "source_repository": "https://github.com/foxcornlab/modified-dll-finder",
   "credits": {
     "technique_originator": "0x12 Dark Development (S12)",
     "blog": "https://blog.0x12darkdev.net/posts/fake-windows-update-injector",
