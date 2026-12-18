@@ -1,0 +1,23 @@
+title: System32 MusUpdateHandlers.dll Modified
+id: 7a4d1f0e-2c39-4b0f-9f0e-1b2f7c9d4a01
+status: experimental
+description: Detects creation or modification of the MusUpdateHandlers.dll Windows Update Settings handler in System32.
+references:
+    - https://blog.0x12darkdev.net/posts/fake-windows-update-injector
+author: Vineeth Kumar (Foxcorn Lab)
+date: 2026-12-18
+tags:
+    - attack.defense_evasion
+    - attack.t1574.001
+logsource:
+    product: windows
+    category: file_event
+detection:
+    selection:
+        TargetFilename:
+            - 'C:\Windows\System32\MusUpdateHandlers.dll'
+            - 'C:\Windows\System32\MusUpdateHandlers_real.dll'
+    condition: selection
+falsepositives:
+    - Legitimate Windows Update servicing (only inside servicing sessions; not interactive writes)
+level: high

@@ -1,0 +1,25 @@
+title: SystemSettings Process Network Connection or Child Process
+id: b2d1c7a4-4f3e-4a55-9e6d-0f1e8c2b7a03
+status: experimental
+description: Detects SystemSettings.exe making outbound network connections or spawning non-Settings child processes (e.g. after a fake update click).
+references:
+    - https://blog.0x12darkdev.net/posts/fake-windows-update-injector
+author: Vineeth Kumar (Foxcorn Lab)
+date: 2026-12-18
+tags:
+    - attack.execution
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_parent:
+        ParentImage|endswith: '\SystemSettings.exe'
+    filter_settings:
+        Image|endswith:
+            - '\SystemSettings.exe'
+            - '\RuntimeBroker.exe'
+            - '\SettingSyncHost.exe'
+    condition: selection_parent and not filter_settings
+falsepositives:
+    - Legitimate links opened from Settings (browser) - baseline expected children
+level: medium

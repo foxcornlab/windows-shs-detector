@@ -1,0 +1,28 @@
+{
+  "production_date": "2026-12-18",
+  "lane": "S2-synthetic-replica",
+  "lane_note": "16:9 XEEA Lantern animated explainer; opening Windows 11 Settings UI sequence (Foxcorn Lab) is a browser-rendered HTML/CSS/SVG recreation (no Windows VM executed), followed by isometric SHS architecture, Ghost State, XEEA 2-column defense diagram, and animated GitHub CTA outro pointing to foxcornlab/windows-shs-detector.",
+  "video": {
+    "file": "video/windows-shs-explainer-landscape.mp4",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "frames": 1753,
+    "duration_s": 58.433333,
+    "video_codec": "h264 (High)",
+    "pix_fmt": "yuv420p",
+    "color_space": "bt709",
+    "audio_codec": "aac (LC) 48000 Hz stereo 192 kbps",
+    "loudness_lufs": -15.1,
+    "true_peak_dbfs": -1.3,
+    "decode_errors": 0,
+    "sha256": "87bdbbd456eabdf8d730750949a3f8e715018e3afd7b227a12d53cf3b883949e"
+  },
+  "source_repository": "https://github.com/foxcornlab/windows-shs-research",
+  "credits": {
+    "technique_originator": "0x12 Dark Development (S12)",
+    "blog": "https://blog.0x12darkdev.net/posts/fake-windows-update-injector",
+    "repo": "https://github.com/S12cybersecurity/FakeWindowsUpdateInjector",
+    "research_and_detections": "Vineeth Kumar (XEEA · foxcornlab)"
+  }
+}
