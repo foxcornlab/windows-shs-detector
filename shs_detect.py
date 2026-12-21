@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Zero-dependency Windows Settings Handler Substitution (SHS) PE & System32 Detector (XEEA).
-Works standalone or via one-line curl pipe against live Windows System32 or mounted images.
+Inspects files without loading DLLs. Embedded certificate presence is not trust validation.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ REAL_REF_RE = re.compile(rb"[A-Za-z0-9_.-]+_real\.(?:dll|[A-Za-z0-9_]+)", re.IGN
 def rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
     """Translate an RVA into a raw file offset using PE section headers."""
     for vaddr, vsize, raw_size, raw_ptr in sections:
-        span = max(vsize, raw_size)
+        span = min(vsize, raw_size) if vsize else raw_size
         if vaddr <= rva < vaddr + span:
             return raw_ptr + (rva - vaddr)
     return None
@@ -75,7 +75,6 @@ def analyze_pe(path: Path) -> dict[str, Any]:
     magic = struct.unpack_from("<H", data, opt_off)[0]
     arch_map = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "aarch64"}
     info["arch"] = arch_map.get(machine, f"0x{machine:04x}")
-    info["valid_pe"] = True
 
     # Data directories start at offset 96 (PE32) or 112 (PE32+) inside OptionalHeader
     if magic == 0x10B and size_opt >= 104:
@@ -87,7 +86,10 @@ def analyze_pe(path: Path) -> dict[str, Any]:
     else:
         return info
 
-    num_rva = min(16, struct.unpack_from("<I", data, num_rva_off)[0])
+    num_rva = min(16, (opt_off + size_opt - dd_off) // 8, struct.unpack_from("<I", data, num_rva_off)[0])
+    if num_sections == 0 or opt_off + size_opt + num_sections * 40 > len(data):
+        return info
+    info["valid_pe"] = True
     sec_off = opt_off + size_opt
     sections: list[tuple[int, int, int, int]] = []
     for i in range(num_sections):
@@ -136,9 +138,6 @@ def analyze_pe(path: Path) -> dict[str, Any]:
                             fwd_target = read_cstr(data, fwd_off) if fwd_off is not None else ""
                             info["forwarded_exports"].append({"export": exp_name, "target": fwd_target})
 
-    if not info["has_getsetting"] and b"GetSetting\x00" in data:
-        info["has_getsetting"] = True
-
     refs = {m.decode("ascii", errors="replace") for m in REAL_REF_RE.findall(data)}
     info["real_dll_refs"] = sorted(refs)
     info["proxy_api_hits"] = [api.decode("ascii") for api in PROXY_APIS if api in data]
@@ -159,19 +158,26 @@ def scan_directory(
         if p.is_file() and (p.suffix.lower() == ".dll" if all_dlls else bool(HANDLER_RE.match(p.name)))
     )
 
+    if not dll_paths:
+        raise ValueError(f"No matching DLLs found in {target_dir}; check the path or use --all-dlls")
+    if baseline_compare and baseline_save and baseline_compare.resolve() == baseline_save.resolve():
+        raise ValueError("Baseline input and output must be different files")
     handlers = [analyze_pe(p) for p in dll_paths]
     findings: list[dict[str, Any]] = []
 
     for h in handlers:
         has_real_fwd = any("_real" in fx["target"].lower() for fx in h["forwarded_exports"]) or bool(h["real_dll_refs"])
+        if not h["valid_pe"]:
+            findings.append({"severity": "HIGH", "type": "INVALID_PE", "target": h["path"],
+                             "detail": "Missing or truncated PE headers", "sha256": h["sha256"]})
         if h["valid_pe"] and not h["has_authenticode_table"]:
-            sev = "CRITICAL" if (has_real_fwd or h["proxy_api_hits"]) else "HIGH"
+            sev = "CRITICAL" if (has_real_fwd or h["proxy_api_hits"]) else "MEDIUM"
             findings.append({
                 "severity": sev,
-                "type": "UNSIGNED_PE",
+                "type": "MISSING_EMBEDDED_CERTIFICATE",
                 "target": h["path"],
                 "detail": (
-                    f"Missing Authenticode table (arch={h['arch']}, "
+                    f"No embedded certificate table; catalog signing not checked (arch={h['arch']}, "
                     f"GetSetting={h['has_getsetting']}, forwarded={len(h['forwarded_exports'])})"
                 ),
                 "sha256": h["sha256"],
@@ -199,7 +205,8 @@ def scan_directory(
     # Check FakeKB staging path if target looks like <Root>/Windows/System32
     win_root = target_dir.parent.parent
     fakekb = win_root / "ProgramData" / "FakeKB"
-    if fakekb.exists():
+    if (target_dir.name.casefold() == "system32"
+            and target_dir.parent.name.casefold() == "windows" and fakekb.is_dir()):
         findings.append({
             "severity": "HIGH",
             "type": "STAGING_MARKER_DIR",
@@ -208,14 +215,25 @@ def scan_directory(
             "sha256": "",
         })
 
-    if baseline_save is not None:
-        baseline_save.write_text(json.dumps(handlers, indent=2), encoding="utf-8")
-
     if baseline_compare is not None:
         base_data = json.loads(baseline_compare.read_text(encoding="utf-8"))
-        base_map = {item["name"]: item["sha256"] for item in base_data}
+        if not isinstance(base_data, list) or not base_data or any(
+            not isinstance(item, dict) or not isinstance(item.get("name"), str)
+            or not isinstance(item.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", item["sha256"])
+            for item in base_data
+        ):
+            raise ValueError("Baseline must be a nonempty Python baseline array with name and SHA-256 fields")
+        base_map = {item["name"].casefold(): item["sha256"].lower() for item in base_data}
+        if len(base_map) != len(base_data):
+            raise ValueError("Baseline contains duplicate DLL names")
+        current_names = {h["name"].casefold() for h in handlers}
+        for name in sorted(base_map.keys() - current_names):
+            findings.append({"severity": "HIGH", "type": "BASELINE_DRIFT_MISSING",
+                             "target": str(target_dir / name), "detail": "Baseline DLL missing from scan",
+                             "sha256": base_map[name]})
         for h in handlers:
-            if h["name"] not in base_map:
+            if h["name"].casefold() not in base_map:
                 findings.append({
                     "severity": "HIGH",
                     "type": "BASELINE_DRIFT_NEW",
@@ -223,14 +241,17 @@ def scan_directory(
                     "detail": "Handler DLL absent from baseline",
                     "sha256": h["sha256"],
                 })
-            elif base_map[h["name"]] != h["sha256"]:
+            elif base_map[h["name"].casefold()] != h["sha256"]:
                 findings.append({
                     "severity": "CRITICAL",
                     "type": "BASELINE_DRIFT_MODIFIED",
                     "target": h["path"],
-                    "detail": f"SHA-256 changed: {base_map[h['name']]} -> {h['sha256']}",
+                    "detail": f"SHA-256 changed: {base_map[h['name'].casefold()]} -> {h['sha256']}",
                     "sha256": h["sha256"],
                 })
+
+    if baseline_save is not None:
+        baseline_save.write_text(json.dumps(handlers, indent=2), encoding="utf-8")
 
     verdict = "CLEAN"
     if any(f["severity"] in ("CRITICAL", "HIGH") for f in findings):
@@ -266,15 +287,18 @@ def main() -> int:
     parser.add_argument("--out-file", type=Path, help="Write JSON report to file")
     args = parser.parse_args()
 
-    report = scan_directory(
-        args.system32,
-        all_dlls=args.all_dlls,
-        baseline_compare=args.compare_baseline,
-        baseline_save=args.save_baseline,
-    )
-
-    if args.out_file:
-        args.out_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    try:
+        report = scan_directory(
+            args.system32,
+            all_dlls=args.all_dlls,
+            baseline_compare=args.compare_baseline,
+            baseline_save=args.save_baseline,
+        )
+        if args.out_file:
+            args.out_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print(f"Scan failed: {exc}", file=sys.stderr)
+        return 1
 
     if args.json:
         print(json.dumps(report, indent=2))

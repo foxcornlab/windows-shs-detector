@@ -5,7 +5,7 @@
 .DESCRIPTION
   Zero-dependency PowerShell detector built at XEEA for Settings Handler Substitution:
     1. Audits System32\*Handlers*.dll Authenticode signatures & IsOSBinary status.
-    2. Inspects PE binaries for GetSetting exports, *_real.dll proxy forwarders, and network/exec APIs.
+    2. Checks ASCII markers for GetSetting, *_real.* references, and network/exec APIs.
     3. Hunts orphaned *_real.dll backups and payload staging directories (e.g. C:\ProgramData\FakeKB).
     4. Queries Sysmon Event IDs 7, 1, and 11 (when Sysmon log is present) over the last 7 days.
     5. Supports SHA-256 baseline capture & drift checks (-SaveBaseline / -CompareBaseline).
@@ -24,7 +24,12 @@ param(
     [string]$OutFile
 )
 
-$ErrorActionPreference = "SilentlyContinue"
+$ErrorActionPreference = "Stop"
+if ($env:OS -ne "Windows_NT") { throw "Run this scanner on Windows; use shs_detect.py for offline images." }
+if ($SaveBaseline -and $CompareBaseline -and
+    [IO.Path]::GetFullPath($SaveBaseline) -eq [IO.Path]::GetFullPath($CompareBaseline)) {
+    throw "Baseline input and output must be different files."
+}
 
 function Test-AsciiMarker {
     param([string]$BytesText, [string]$Needle)
@@ -33,7 +38,8 @@ function Test-AsciiMarker {
 
 $sys32 = Join-Path $env:SystemRoot "System32"
 $pattern = if ($AllSystem32) { "*.dll" } else { "*Handlers*.dll" }
-$files = Get-ChildItem -Path $sys32 -Filter $pattern -File
+$files = @(Get-ChildItem -Path $sys32 -Filter $pattern -File)
+if ($files.Count -eq 0) { throw "No matching DLLs found in $sys32." }
 
 $records = @()
 $findings = @()
@@ -56,7 +62,7 @@ foreach ($f in $files) {
             if (Test-AsciiMarker $ascii $api) { $matchedIndicators += $api }
         }
         if ($matchedIndicators.Count -gt 0) { $hasNetOrExec = $true }
-    } catch {}
+    } catch { throw "Cannot read $($f.FullName): $_" }
 
     $status = if ($sig) { [string]$sig.Status } else { "Unknown" }
     $isOs = if ($sig) { [bool]$sig.IsOSBinary } else { $false }
@@ -123,12 +129,6 @@ if (Test-Path $markerDir) {
 
 # Baseline save & drift compare
 $drifts = @()
-if ($SaveBaseline) {
-    $records | ConvertTo-Json -Depth 4 | Set-Content -Path $SaveBaseline -Encoding UTF8
-    if (-not $Json) {
-        Write-Host "[XEEA SHS-Detector] Saved baseline ($($records.Count) DLLs) -> $SaveBaseline" -ForegroundColor Cyan
-    }
-}
 
 if ($CompareBaseline) {
     if (-not (Test-Path $CompareBaseline)) {
@@ -136,7 +136,21 @@ if ($CompareBaseline) {
     }
     $base = Get-Content -Path $CompareBaseline -Raw | ConvertFrom-Json
     $baseMap = @{}
-    foreach ($entry in $base) { $baseMap[$entry.Name] = $entry.SHA256 }
+    if (-not $base) { throw "Baseline is empty." }
+    foreach ($entry in $base) {
+        if (-not $entry.Name -or $entry.SHA256 -notmatch '^[0-9a-fA-F]{64}$' -or $baseMap.ContainsKey($entry.Name)) {
+            throw "Invalid baseline entry or duplicate DLL name."
+        }
+        $baseMap[$entry.Name] = $entry.SHA256
+    }
+    foreach ($name in $baseMap.Keys) {
+        if ($name -notin $records.Name) {
+            $findings += [pscustomobject]@{
+                Severity = "HIGH"; Type = "BASELINE_DRIFT_MISSING"; Target = (Join-Path $sys32 $name)
+                Detail = "Baseline DLL missing from scan"; SHA256 = $baseMap[$name]
+            }
+        }
+    }
 
     foreach ($r in $records) {
         if (-not $baseMap.ContainsKey($r.Name)) {
@@ -163,10 +177,18 @@ if ($CompareBaseline) {
     }
 }
 
+if ($SaveBaseline) {
+    ConvertTo-Json -InputObject @($records) -Depth 4 | Set-Content -Path $SaveBaseline -Encoding UTF8
+    if (-not $Json) {
+        Write-Host "[XEEA SHS-Detector] Saved baseline ($($records.Count) DLLs) -> $SaveBaseline" -ForegroundColor Cyan
+    }
+}
+
+
 # Sysmon Event IDs 7, 1, 11 telemetry check (best-effort)
 $sysmonAvailable = $false
 if (-not $SkipEventLogs) {
-    $sysmonLog = Get-WinEvent -ListLog "Microsoft-Windows-Sysmon/Operational"
+    $sysmonLog = Get-WinEvent -ListLog "Microsoft-Windows-Sysmon/Operational" -ErrorAction SilentlyContinue
     if ($sysmonLog -and $sysmonLog.IsEnabled) {
         $sysmonAvailable = $true
         $since = (Get-Date).AddDays(-7)
@@ -174,11 +196,19 @@ if (-not $SkipEventLogs) {
             LogName   = "Microsoft-Windows-Sysmon/Operational"
             Id        = 1, 7, 11
             StartTime = $since
-        } -MaxEvents 1000
+        } -MaxEvents 1000 -ErrorAction SilentlyContinue -ErrorVariable eventErrors
+        if ($eventErrors | Where-Object { $_.FullyQualifiedErrorId -notlike "NoMatchingEventsFound*" }) {
+            throw "Sysmon query failed: $eventErrors"
+        }
 
         foreach ($ev in $events) {
-            $msg = $ev.Message
-            if ($ev.Id -eq 7 -and $msg -match "SystemSettings\.exe" -and $msg -match "Handlers.*\.dll" -and $msg -notmatch "Signed:\s*true") {
+            # Named XML fields avoid localized message text and ParentImage/Image collisions.
+            $fields = @{}
+            foreach ($node in ([xml]$ev.ToXml()).Event.EventData.Data) {
+                $fields[$node.Name] = [string]$node.'#text'
+            }
+            $msg = "Image=$($fields.Image) ParentImage=$($fields.ParentImage) ImageLoaded=$($fields.ImageLoaded) TargetFilename=$($fields.TargetFilename)"
+            if ($ev.Id -eq 7 -and $fields.Image -match "\\SystemSettings\.exe$" -and $fields.ImageLoaded -match "Handlers.*\.dll$" -and $fields.Signed -eq "false") {
                 $findings += [pscustomobject]@{
                     Severity = "CRITICAL"
                     Type     = "SYSMON_ID7_UNSIGNED_LOAD"
@@ -186,7 +216,7 @@ if (-not $SkipEventLogs) {
                     Detail   = ($msg -split "`r?`n" | Select-Object -First 6) -join " | "
                     SHA256   = ""
                 }
-            } elseif ($ev.Id -eq 1 -and $msg -match "ParentImage:.*\\SystemSettings\.exe" -and $msg -notmatch "Image:.*\\(SystemSettings|WerFault|conhost|smartscreen)\.exe") {
+            } elseif ($ev.Id -eq 1 -and $fields.ParentImage -match "\\SystemSettings\.exe$" -and $fields.Image -notmatch "\\(SystemSettings|WerFault|conhost|smartscreen)\.exe$") {
                 $findings += [pscustomobject]@{
                     Severity = "HIGH"
                     Type     = "SYSMON_ID1_SETTINGS_CHILD"
@@ -194,7 +224,7 @@ if (-not $SkipEventLogs) {
                     Detail   = ($msg -split "`r?`n" | Select-Object -First 6) -join " | "
                     SHA256   = ""
                 }
-            } elseif ($ev.Id -eq 11 -and $msg -match "\\System32\\.*Handlers.*\.dll") {
+            } elseif ($ev.Id -eq 11 -and $fields.TargetFilename -match "\\System32\\.*Handlers.*\.dll$") {
                 $findings += [pscustomobject]@{
                     Severity = "MEDIUM"
                     Type     = "SYSMON_ID11_HANDLER_WRITE"
@@ -222,6 +252,8 @@ $report = [pscustomobject]@{
     FilesAudited     = $records.Count
     GetSettingDLLs   = ($records | Where-Object HasGetSetting).Count
     SysmonChecked    = $sysmonAvailable
+    SysmonEventLimit = 1000
+    SysmonLimitReached = (@($events).Count -ge 1000)
     Verdict          = $verdict
     FindingsCount    = $findings.Count
     Findings         = $findings

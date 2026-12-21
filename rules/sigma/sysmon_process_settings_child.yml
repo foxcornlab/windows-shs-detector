@@ -1,7 +1,7 @@
-title: SystemSettings Process Network Connection or Child Process
+title: Unexpected Child Process of SystemSettings
 id: b2d1c7a4-4f3e-4a55-9e6d-0f1e8c2b7a03
 status: experimental
-description: Detects SystemSettings.exe making outbound network connections or spawning non-Settings child processes (e.g. after a fake update click).
+description: Detects SystemSettings.exe spawning non-Settings child processes. Network events require a separate rule.
 references:
     - https://blog.0x12darkdev.net/posts/fake-windows-update-injector
 author: Vineeth Kumar (Foxcorn Lab)

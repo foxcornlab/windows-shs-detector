@@ -1,7 +1,7 @@
-title: SystemSettings Loads Unsigned Module
+title: SystemSettings Loads Unsigned System32 Module
 id: 3c58a6e2-8f64-4d2b-b1cf-5c0a7d0e2b02
 status: experimental
-description: Detects the Windows Settings process (SystemSettings.exe) loading an unsigned or non-Microsoft module.
+description: Detects the Windows Settings process (SystemSettings.exe) loading an unsigned System32 DLL. Requires Sysmon Event ID 7 coverage.
 references:
     - https://blog.0x12darkdev.net/posts/fake-windows-update-injector
 author: Vineeth Kumar (Foxcorn Lab)
@@ -15,11 +15,10 @@ logsource:
 detection:
     selection:
         Image|endswith: '\SystemSettings.exe'
-    filter_valid:
-        SignatureStatus: 'Valid'
-    filter_ms:
-        Signature: 'CN=Microsoft Windows'
-    condition: selection and not filter_ms
+        ImageLoaded|contains: '\System32\'
+        ImageLoaded|endswith: '.dll'
+        Signed: 'false'
+    condition: selection
 falsepositives:
-    - Third-party shell extensions injected into Settings
+    - Unsigned third-party modules; validate file provenance before escalation
 level: medium
