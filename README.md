@@ -113,6 +113,6 @@ The suite uses inert PE fixtures and mocked Windows services. If `pwsh` is insta
 
 Original technique and published research: **0x12 Dark Development (S12)** — [write-up](https://blog.0x12darkdev.net/posts/fake-windows-update-injector) · [FakeWindowsUpdateInjector](https://github.com/S12cybersecurity/FakeWindowsUpdateInjector). The YARA rules here build on indicators documented in that research.
 
-Defensive tooling and explainer: **Vineeth Kumar** — [foxcornlab](https://github.com/foxcornlab) · [XEEA](https://xeea.net). Related architecture report and tooling: [modified-dll-finder](https://github.com/foxcornlab/modified-dll-finder).
+Defensive tooling and explainer: **Vineeth Kumar** — [foxcornlab](https://github.com/foxcornlab) · [XEEA](https://xeea.net). Related Windows provenance analysis and tooling: [writable-authority](https://github.com/foxcornlab/writable-authority).
 
 [MIT license](LICENSE).
